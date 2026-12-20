@@ -53,7 +53,7 @@ Open a [Codespace on FinFlow](https://github.com/codespaces/new/Souvik-31/FinFlo
 
 ### 1. Configure the warehouse
 
-These steps also work in a local Linux checkout with Docker Compose v2+, Bash, curl and OpenSSL. For a local checkout, clone [the repository](https://github.com/Souvik-31/FinFlow) and enter its root first. The default Compose configuration publishes the unauthenticated API on all host interfaces. Use a private development machine. The local verification used a loopback-only port override.
+These steps also work in a local Linux checkout with Docker Compose v2+, Bash, curl and OpenSSL. For a local checkout, clone [the repository](https://github.com/Souvik-31/FinFlow) and enter its root first. Compose binds both the warehouse and the unauthenticated API to the host's loopback interface.
 
 ```bash
 docker version
@@ -90,7 +90,8 @@ astro dev ps
 Open forwarded port **8080** for the Airflow UI. The following commands target the scheduler in this fresh Codespace. Unpausing may also start the latest scheduled interval. The manual run waits its turn.
 
 ```bash
-scheduler=$(docker ps --filter label=com.docker.compose.service=scheduler -q | head -1)
+scheduler=$(docker network inspect finflow-local_default \
+  --format '{{range .Containers}}{{println .Name}}{{end}}' | grep scheduler)
 af() { docker exec "$scheduler" airflow "$@"; }
 af dags unpause financial_etl
 af dags trigger -e 2025-01-04T00:00:00Z -r manual__finflow7a financial_etl
@@ -126,7 +127,11 @@ docker compose up -d --build --no-deps api
 curl --retry 10 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8000/health
 ```
 
-Use `2025-01-04` for the date-specific [API examples](#api-examples) after this run.
+Use `2025-01-04` for the date-specific [API examples](#api-examples) after this run. To run the four analytical queries directly, use the following command.
+
+```bash
+docker compose exec -T warehouse psql -U finflow -d finflow -v ON_ERROR_STOP=1 < include/sql/analytics.sql
+```
 
 ## Docker Compose only
 

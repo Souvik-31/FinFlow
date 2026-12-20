@@ -1,21 +1,28 @@
 # FinFlow architecture
 
-    CSV generator + Frankfurter -> raw files -> Airflow dependencies
-        -> Pandas validation -> processed CSV -> PostgreSQL star + audit -> FastAPI
+    Airflow daily DAG or standalone Python entry point
+        CSV generator + FX client -> raw files -> pandas -> processed CSV
+        -> PostgreSQL facts, dimensions and quarantine -> SQL checks -> audit
+        FastAPI reads facts, merchant categories, quarantine and audit history
 
 ```mermaid
 flowchart LR
-    A[Ingestion] --> B[Date staging]
-    B --> C[Airflow TaskFlow]
-    C --> D[Pandas quality gate]
-    D --> E[PostgreSQL star and rejects]
-    E --> F[SQL reconciliation]
-    F --> G[Audit]
-    E --> H[FastAPI]
+    subgraph DAG["Airflow TaskFlow · financial_etl"]
+        A[Generate CSV] -->|Raw path| D[Validate and convert]
+        B[Fetch FX or use fallback] -->|FX path| D
+        D -->|Processed path and controls| E[Load warehouse]
+        E -->|Expected counts and USD| F[Reconcile]
+    end
+    E --> W[("PostgreSQL star and quarantine")]
+    W -->|Actual counts and USD| F
+    F --> G[("Audit history")]
+    W --> H[FastAPI]
     G --> H
 ```
 
-Airflow also launches both producers in parallel. Only paths and controls cross task boundaries. Staging is shared by local workers.
+Airflow schedules the graph daily in UTC with catchup disabled, one active run and two retries with exponential backoff. The first two tasks run in parallel. The raw and processed files live under shared date folders in `include/data/`. XCom carries paths and control totals. The [standalone entry point](include/finflow/__main__.py) calls the same functions sequentially.
+
+The Astro scheduler joins the Compose warehouse network `finflow-local_default`. Airflow keeps its own metadata database. FinFlow writes business data to the `finflow_dw` schema in the separate `warehouse` service. Run only one writer per batch date across both execution modes.
 
 ```mermaid
 erDiagram
@@ -86,10 +93,22 @@ Trim strings. For each nonempty transaction ID retain the newest parseable UTC t
 |Zero or negative|NON_POSITIVE_AMOUNT|
 |Original or normalized amount exceeds numeric capacity|AMOUNT_OVERFLOW|
 
-Quotes express foreign units per USD. Divide before rounding half up to cents. A positive micro-payment may convert to zero. Input must have all headers. Corrupt files fail the task.
+Quotes express foreign units per USD. Divide before rounding half up to cents. A positive micro-payment may convert to zero. Missing required CSV columns fail the task. The FX client requests the latest quotes even for historical batch dates. It records the source in `fx.json` and includes the quote date for live responses.
 
 ## Persistence and controls
-Use logical date partitions with composite primary keys beginning with batch_date. Customer/date and date/merchant indexes support histories and ranges. Move to monthly range partitions when retention requires cheap drops. Upsert dimensions and replace both date slices in one transaction. Keep every audit attempt. SQL requires raw_total_count = valid_count + quarantined_count + duplicate_count, both staged counts equal their loaded counterparts and abs(loaded_fact_amount_usd - raw_valid_amount_usd) <= 0.01. Expected dollars come from validated rows before serialization. Empty sums are zero. Controls detect aggregate differences, not offsetting row errors.
+
+The [schema](include/sql/schema.sql) uses ordinary tables with composite keys beginning with `batch_date` for facts and quarantine. The fact's `transaction_date` references the calendar dimension and can differ from the batch date. Indexes on `(customer_id, transaction_date)` and `(transaction_date, merchant_id)` support customer histories and merchant reporting. Monthly range partitions are a future option for retention.
+
+The loader upserts dimensions and replaces both date slices in one transaction. A failed load rolls back. After commit, [reconciliation SQL](include/sql/reconcile.sql) compares the loaded rows with the pre-serialization controls. All four conditions must hold.
+
+```text
+raw_total_count = valid_count + quarantined_count + duplicate_count
+loaded_count = valid_count
+loaded_quarantined = quarantined_count
+abs(loaded_fact_amount_usd - raw_valid_amount_usd) <= 0.01
+```
+
+Empty sums are zero. The signed discrepancy is loaded USD minus validated USD. The audit commits before a failed check raises an exception, so failed batches remain visible. The audit endpoint returns the latest attempt for a date. Analytics include all loaded facts regardless of audit status. These aggregate checks can miss offsetting row errors.
 
 ## Cloud mapping
 Replace local date paths with identical object keys in Cloud Storage, using object downloads/uploads at the file boundary. Keep the DataFrame contract. Replace the loader callable with BigQuery staging load jobs, MERGE dimensions and transactional partition DELETE/INSERT. Map schema to dataset, numeric to NUMERIC with cent rounding, jsonb to JSON, timestamptz to TIMESTAMP. Partition on batch_date and cluster on customer and merchant. Port audit SQL and API queries to named parameters and enforce key uniqueness in checks because BigQuery constraints are informational.
