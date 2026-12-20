@@ -1,0 +1,9 @@
+services:
+  scheduler:
+    networks:
+      - default
+      - finflow_data
+networks:
+  finflow_data:
+    external: true
+    name: finflow-local_default

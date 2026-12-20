@@ -1,0 +1,9 @@
+-r requirements.txt
+fastapi>=0.115,<0.120
+httpx==0.28.1
+pytest>=8,<9
+ruff>=0.9,<1
+python-dotenv>=1
+pydantic>=2.7,<3
+uvicorn>=0.30,<1
+anyio>=4.6,<4.12

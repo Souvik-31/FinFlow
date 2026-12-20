@@ -1,0 +1,40 @@
+name: finflow-local
+services:
+  warehouse:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: finflow
+      POSTGRES_DB: finflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    ports: ["127.0.0.1:55432:5432"]
+    volumes:
+      - warehouse_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U finflow -d finflow"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  pipeline:
+    build:
+      context: .
+      dockerfile: Dockerfile.local
+    environment: &env
+      DATABASE_URL: postgresql://finflow:${POSTGRES_PASSWORD}@warehouse:5432/finflow
+      FINFLOW_OFFLINE: ${FINFLOW_OFFLINE:-0}
+    volumes: ["./include/data:/app/include/data"]
+    depends_on:
+      warehouse:
+        condition: service_healthy
+    command: ["python","-m","include.finflow","${BATCH_DATE:-2025-01-01}"]
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.local
+    environment: *env
+    depends_on:
+      pipeline:
+        condition: service_completed_successfully
+    ports: ["8000:8000"]
+    command: ["uvicorn","api.main:app","--host","0.0.0.0"]
+volumes:
+  warehouse_data:
